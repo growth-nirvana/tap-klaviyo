@@ -1,6 +1,6 @@
 [project]
 name = "tap-klaviyo"
-dynamic = [ "version" ]
+version = "0.1.4+aria.1"
 description = "`tap-klaviyo` is a Singer tap for Klaviyo, built with the Meltano Singer SDK."
 authors = [{ name = "Brooklyn Data" }]
 requires-python = ">=3.10"
@@ -48,12 +48,8 @@ typing = [
 ]
 
 [build-system]
-requires = ["hatchling>=1.33.0,<2", "hatch-vcs>=0.5"]
+requires = ["hatchling>=1.33.0,<2"]
 build-backend = "hatchling.build"
-
-[tool.hatch.version]
-fallback-version = "0.1.0.dev0"
-source = "vcs"
 
 [tool.mypy]
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]

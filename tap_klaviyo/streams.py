@@ -216,12 +216,17 @@ class MetricsStream(KlaviyoStream):
 
 
 class ListsStream(KlaviyoStream):
-    """Define custom stream."""
+    """Define custom stream.
+
+    Read whole every run (no replication key): a list's ``updated`` doesn't change when profiles
+    join or leave it, and its members (listperson, a child stream) are read for each list this
+    stream returns, so an incremental read would leave the membership of unchanged lists stale.
+    """
 
     name = "lists"
     path = "/lists"
     primary_keys = ["id"]
-    replication_key = "updated"
+    replication_key = None
 
     @override
     def get_child_context(self, record: Record, context: Context | None) -> Context | None:
@@ -248,7 +253,8 @@ class ListPersonStream(KlaviyoStream):
     primary_keys = ["list_id", "id"]
     replication_key = None
     parent_stream_type = ListsStream
-    max_page_size = 1000
+    # Klaviyo's limit for this endpoint in current revisions (2026-07-15; 1000 in 2024-02-15).
+    max_page_size = 100
 
     @override
     def post_process(self, row: Record, context: Context | None = None) -> Record | None:

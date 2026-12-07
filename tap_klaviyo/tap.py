@@ -91,6 +91,20 @@ class TapKlaviyo(Tap):
             description="The earliest record date to sync",
         ),
         th.Property(
+            "start_date_events_only",
+            th.BooleanType,
+            default=False,
+            description=(
+                "Apply start_date only to events: every other stream is read from the beginning "
+                "on the first sync (later syncs continue from each stream's bookmark)."
+            ),
+        ),
+        th.Property(
+            "user_agent",
+            th.StringType,
+            description="User-Agent sent with each request (default: aria-singer-taps).",
+        ),
+        th.Property(
             "segment_series_reports",
             _named_interval_report_config_type(),
             description="List of named segment series report stream definitions.",

@@ -1,14 +1,32 @@
-"""REST client handling, including KlaviyoStream base class."""
+"""REST client handling, including KlaviyoStream base class.
+
+Requests (the `aria` branch):
+
+- A User-Agent naming the caller (``user_agent`` in the config, else DEFAULT_USER_AGENT).
+- A 429 waits the seconds Klaviyo's ``Retry-After`` gives (its rate limits are per endpoint, with
+  a one-second burst and a one-minute steady window), else backs off exponentially; a 429, a 5xx
+  or a dropped connection is tried MAX_TRIES times in all.
+- A request that fails for good logs one ``REQUEST FAILED {json}`` line (fixed fields only: never
+  the key, never a response body) and stops the run. A refused key (401) or a key without a scope
+  a stream needs (403) is never retried, and says so in plain words.
+"""
 
 from __future__ import annotations
 
+import json
+import random
 import sys
 from datetime import datetime, timezone
+from functools import cached_property
+from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
-from urllib.parse import ParseResult, parse_qs
+from urllib.parse import ParseResult, parse_qs, urlparse
 
+import backoff
+import requests
 from singer_sdk import SchemaDirectory, StreamSchema
 from singer_sdk.authenticators import APIKeyAuthenticator
+from singer_sdk.exceptions import FatalAPIError, RetriableAPIError
 from singer_sdk.pagination import BaseHATEOASPaginator
 from singer_sdk.streams import RESTStream
 
@@ -20,9 +38,9 @@ else:
     from typing_extensions import override
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Generator
     from typing import TypedDict
 
-    import requests
     from singer_sdk.helpers.types import Context
 
     class KlaviyoPaginatedResponse(TypedDict):
@@ -35,6 +53,47 @@ if TYPE_CHECKING:
 SCHEMAS_DIR = SchemaDirectory(schemas)
 UTC = timezone.utc
 DEFAULT_START_DATE = datetime(2000, 1, 1, tzinfo=UTC).isoformat()
+DEFAULT_USER_AGENT = "aria-singer-taps (tap-klaviyo)"
+
+# A 429, a 5xx or a dropped connection: tried this many times in all.
+MAX_TRIES = 8
+# Waits between tries without a Retry-After: 2, 4, 8, 16, 32, then 60 seconds.
+BACKOFF_FACTOR = 2
+MAX_BACKOFF_SECONDS = 60
+# A Retry-After longer than this is cut to it (Klaviyo's steady windows are one minute).
+MAX_RETRY_AFTER_SECONDS = 300
+TAP_NAME = "tap-klaviyo"
+# Klaviyo's error codes are short words (not_authenticated); anything longer isn't repeated.
+MAX_CODE_LENGTH = 80
+
+
+def retry_after_seconds(response: requests.Response | None) -> float | None:
+    """The seconds a 429's Retry-After header asks for (an integer), capped; else None."""
+    if response is None:
+        return None
+    header = response.headers.get("Retry-After")
+    if header is None:
+        return None
+    try:
+        seconds = float(str(header).strip())
+    except ValueError:
+        return None
+    return min(max(seconds, 0.0), MAX_RETRY_AFTER_SECONDS)
+
+
+def error_code(response: requests.Response) -> str | None:
+    """The first error's ``code`` in Klaviyo's JSON:API error body, if it is a plain word."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    errors = body.get("errors") if isinstance(body, dict) else None
+    if not errors or not isinstance(errors, list) or not isinstance(errors[0], dict):
+        return None
+    code = errors[0].get("code")
+    if isinstance(code, str) and code.replace("_", "").isalnum() and len(code) <= MAX_CODE_LENGTH:
+        return code
+    return None
 
 
 class KlaviyoPaginator(BaseHATEOASPaginator):
@@ -73,6 +132,167 @@ class KlaviyoStream(RESTStream[ParseResult]):
     def http_headers(self) -> dict[str, str]:
         """Return the http headers needed."""
         return {"revision": self.config["revision"]}
+
+    @override
+    @cached_property
+    def user_agent(self) -> str:
+        return str(self.config.get("user_agent") or DEFAULT_USER_AGENT)
+
+    # --- Retries -------------------------------------------------------------------------------
+
+    @override
+    def backoff_max_tries(self) -> int:
+        return MAX_TRIES
+
+    @override
+    def backoff_wait_generator(self) -> Generator[float, None, None]:
+        """Retry-After when Klaviyo sends one (a 429), else 2, 4, 8, 16, 32, 60 ... seconds."""
+        tries = 0
+
+        def wait(exc: Exception) -> float:
+            nonlocal tries
+            tries += 1
+            response = exc.response if isinstance(exc, RetriableAPIError) else None
+            asked = retry_after_seconds(response)
+            if asked is not None:
+                # A little extra so the window has surely turned when the retry is sent.
+                return asked + 1.0
+            return float(min(BACKOFF_FACTOR**tries, MAX_BACKOFF_SECONDS))
+
+        return self.backoff_runtime(value=wait)
+
+    @override
+    def backoff_jitter(self, value: float) -> float:
+        # Up to a tenth more, never less: a Retry-After is a minimum.
+        return value * random.uniform(1.0, 1.1)  # noqa: S311
+
+    @override
+    def request_decorator(
+        self, func: Callable[..., requests.Response]
+    ) -> Callable[..., requests.Response]:
+        """The SDK's retry decorator, plus one REQUEST FAILED line when the tries run out."""
+        decorator: Callable[..., Callable[..., requests.Response]] = backoff.on_exception(
+            self.backoff_wait_generator,
+            (
+                ConnectionResetError,
+                RetriableAPIError,
+                requests.exceptions.Timeout,
+                requests.exceptions.ConnectionError,
+                requests.exceptions.ChunkedEncodingError,
+                requests.exceptions.ContentDecodingError,
+            ),
+            max_tries=self.backoff_max_tries,
+            on_backoff=self.backoff_handler,
+            on_giveup=self._gave_up,
+            jitter=self.backoff_jitter,
+            logger=self.logger,
+        )
+        return decorator(func)
+
+    @override
+    def backoff_handler(self, details: Any) -> None:
+        exc = details.get("exception")
+        status = (
+            exc.response.status_code
+            if isinstance(exc, RetriableAPIError) and exc.response is not None
+            else None
+        )
+        self.logger.warning(
+            "klaviyo %s: %s (try %s of %s), waiting %.0fs",
+            self.name,
+            status or type(exc).__name__,
+            details.get("tries"),
+            MAX_TRIES,
+            details.get("wait") or 0,
+        )
+
+    def _gave_up(self, details: Any) -> None:  # noqa: ANN401
+        exc = details.get("exception")
+        response = exc.response if isinstance(exc, RetriableAPIError) else None
+        self.request_failed(
+            status=response.status_code if response is not None else None,
+            error=(error_code(response) if response is not None else None) or type(exc).__name__,
+            attempts=int(details.get("tries") or MAX_TRIES),
+            seconds=float(details.get("elapsed") or 0),
+        )
+
+    def request_failed(
+        self,
+        *,
+        status: int | None,
+        error: str | None,
+        attempts: int,
+        seconds: float,
+    ) -> None:
+        """One REQUEST FAILED line (the runner reads the last one): fixed fields only."""
+        detail: dict[str, Any] = {
+            "tap": TAP_NAME,
+            "stream": self.name,
+            "attempts": attempts,
+            "seconds": round(seconds, 1),
+        }
+        if status is not None:
+            detail["status"] = status
+        if error:
+            detail["error"] = error
+        if status == HTTPStatus.TOO_MANY_REQUESTS:
+            detail["cause"] = "quota"
+        elif status is None and error and "Timeout" in error:
+            detail["cause"] = "timeout"
+        elif status is None:
+            detail["cause"] = "connection_reset"
+        elif status >= HTTPStatus.INTERNAL_SERVER_ERROR:
+            detail["cause"] = "server_error"
+        elif status in {HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN}:
+            detail["cause"] = "permission_denied"
+        else:
+            detail["cause"] = "request_rejected"
+        self.logger.error("REQUEST FAILED %s", json.dumps(detail, sort_keys=True))
+
+    @override
+    def validate_response(self, response: requests.Response) -> None:
+        status = response.status_code
+        if status in self.extra_retry_statuses or status >= HTTPStatus.INTERNAL_SERVER_ERROR:
+            raise RetriableAPIError(self.response_error_message(response), response)
+        if HTTPStatus.BAD_REQUEST <= status < HTTPStatus.INTERNAL_SERVER_ERROR:
+            # Not retried: a refused key, a missing scope or a request Klaviyo won't serve.
+            self.request_failed(status=status, error=error_code(response), attempts=1, seconds=0)
+            raise FatalAPIError(self.response_error_message(response))
+
+    @override
+    def response_error_message(self, response: requests.Response) -> str:
+        """Status, path and Klaviyo's error code: never the key, the query or a response body."""
+        path = urlparse(response.url).path if response.url else self.path
+        code = error_code(response)
+        status = response.status_code
+        if status == HTTPStatus.UNAUTHORIZED:
+            return (
+                f"401 Unauthorized: Klaviyo refused the private API key for {path}"
+                f"{f' ({code})' if code else ''}; add a working key"
+            )
+        if status == HTTPStatus.FORBIDDEN:
+            return (
+                f"403 Forbidden: the Klaviyo API key lacks a scope {self.name} needs ({path}"
+                f"{f', {code}' if code else ''}); use a Read-Only key, or one with every read scope"
+            )
+        return f"{status} {response.reason} for path {path}" + (f" ({code})" if code else "")
+
+    # --- Start date ------------------------------------------------------------------------------
+
+    @override
+    def get_starting_timestamp(self, context: Context | None) -> datetime | None:
+        """The first sync's start: ``start_date``, or with ``start_date_events_only`` the beginning.
+
+        With ``start_date_events_only`` only events start at ``start_date``; every other stream
+        is read from the beginning on its first sync (later runs: from each bookmark).
+        """
+        if (
+            self.config.get("start_date_events_only")
+            and self.name != "events"
+            and not self.get_context_state(context).get("replication_key_value")
+        ):
+            return None
+        return super().get_starting_timestamp(context)
 
     @override
     def get_new_paginator(self) -> BaseHATEOASPaginator:
