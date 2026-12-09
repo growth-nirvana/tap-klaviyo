@@ -2205,7 +2205,7 @@ wheels = [
 
 [[package]]
 name = "tap-klaviyo"
-version = "0.1.4+aria.2"
+version = "0.1.4+aria.3"
 source = { editable = "." }
 dependencies = [
     { name = "requests" },
