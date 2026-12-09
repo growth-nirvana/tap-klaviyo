@@ -570,7 +570,8 @@ def _message_content(definition: Mapping[str, Any]) -> dict[str, Any]:
 class CampaignMessagesStream(UnpartitionedChildStream):
     """A campaign's messages (one per channel): subject, sender, template.
 
-    Read for every campaign the campaigns stream returns (its bookmark: the campaigns changed).
+    Read for every campaign the campaigns stream returns (its bookmark: the campaigns changed;
+    every campaign while this stream has never been read for all of them).
     """
 
     name = "campaign_messages"
@@ -623,7 +624,8 @@ MESSAGE_ACTION_PREFIX = "send-"
 class FlowActionsStream(UnpartitionedChildStream):
     """A flow's actions: sends, delays and splits, each with its definition.
 
-    Read for every flow the flows stream returns (its bookmark: the flows changed).
+    Read for every flow the flows stream returns (its bookmark: the flows changed; every flow
+    while this stream or flow_messages has never been read for all of them).
     """
 
     name = "flow_actions"
@@ -833,7 +835,9 @@ class SegmentProfilesStream(KlaviyoStream):
 class GlobalExclusionsStream(DerivedChildStream):
     """Profiles Klaviyo won't email (hard bounce, spam complaint, unsubscribe, ...).
 
-    One row per suppression, read from the profiles stream's records (no request of its own).
+    One row per suppression, read from the profiles stream's records (no request of its own):
+    the profiles changed since its bookmark, or every profile while this stream has never been
+    read for all of them.
     """
 
     name = "global_exclusions"

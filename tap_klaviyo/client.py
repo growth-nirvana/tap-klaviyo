@@ -9,6 +9,14 @@ Requests (the `aria` branch):
 - A request that fails for good logs one ``REQUEST FAILED {json}`` line (fixed fields only: never
   the key, never a response body) and stops the run. A refused key (401) or a key without a scope
   a stream needs (403) is never retried, and says so in plain words.
+
+Child streams (a campaign's messages, a flow's actions, a profile's global exclusions, ...) are
+read for the parents their parent stream reads: on an incremental run, the parents changed since
+its bookmark. An incremental parent's state lists the children read for every parent
+(``children_read_whole``). A selected child not listed (newly selected, or the state reset) makes
+the parent read from the beginning, not from its bookmark, so the child fills on that run; once
+the run finishes the parent, the list is the children selected. The list is the parent's, not
+each child's: a child with no rows (no SCHEMA) has no bookmark the runner keeps.
 """
 
 from __future__ import annotations
@@ -42,6 +50,7 @@ if TYPE_CHECKING:
     from typing import TypedDict
 
     from singer_sdk.helpers.types import Context
+    from singer_sdk.streams import Stream
 
     class KlaviyoPaginatedResponse(TypedDict):
         """Klaviyo response dict for paginated endpoints."""
@@ -65,6 +74,8 @@ MAX_RETRY_AFTER_SECONDS = 300
 TAP_NAME = "tap-klaviyo"
 # Klaviyo's error codes are short words (not_authenticated); anything longer isn't repeated.
 MAX_CODE_LENGTH = 80
+# In an incremental parent's state: its children read for every parent (the module's docstring).
+CHILDREN_READ_WHOLE = "children_read_whole"
 
 
 def retry_after_seconds(response: requests.Response | None) -> float | None:
@@ -277,6 +288,54 @@ class KlaviyoStream(RESTStream[ParseResult]):
             )
         return f"{status} {response.reason} for path {path}" + (f" ({code})" if code else "")
 
+    # --- Children read for every parent ---------------------------------------------------------
+
+    _unfilled_children: list[Stream] | None = None
+
+    @property
+    def unfilled_children(self) -> list[Stream]:
+        """Selected descendants never read for every parent (decided once, at the first ask).
+
+        Only an incremental parent has any: one read whole every run reads every parent anyway.
+        """
+        if self._unfilled_children is None:
+            self._unfilled_children = (
+                [
+                    child
+                    for child in self._selected_children()
+                    if child.name not in (self.stream_state.get(CHILDREN_READ_WHOLE) or [])
+                ]
+                if self.replication_key
+                else []
+            )
+            if self._unfilled_children:
+                self.logger.info(
+                    "%s: read from the beginning, not from its bookmark: %s never read for "
+                    "every %s",
+                    self.name,
+                    ", ".join(child.name for child in self._unfilled_children),
+                    self.name,
+                )
+        return self._unfilled_children
+
+    def _selected_children(self) -> list[Stream]:
+        return [child for child in self.descendent_streams if child.selected]
+
+    @override
+    def finalize_state_progress_markers(self, state: dict[str, Any] | None = None) -> None:
+        """The parent is done: each selected descendant is now read for every parent."""
+        if self.replication_key and not state:
+            children = sorted(child.name for child in self._selected_children())
+            if children:
+                self.stream_state[CHILDREN_READ_WHOLE] = children
+            else:
+                self.stream_state.pop(CHILDREN_READ_WHOLE, None)
+            # Emitted even when the parent itself isn't selected (the SDK then writes no state).
+            self.state_manager.is_flushed = False
+        super().finalize_state_progress_markers(state)
+        if self.replication_key and not state and not self.selected:
+            self._write_state_message()
+
     # --- Start date ------------------------------------------------------------------------------
 
     @override
@@ -284,8 +343,20 @@ class KlaviyoStream(RESTStream[ParseResult]):
         """The first sync's start: ``start_date``, or with ``start_date_events_only`` the beginning.
 
         With ``start_date_events_only`` only events start at ``start_date``; every other stream
-        is read from the beginning on its first sync (later runs: from each bookmark).
+        is read from the beginning on its first sync (later runs: from each bookmark). A parent
+        with a child never read for every parent starts as on its first sync.
         """
+        if self.replication_key and self.unfilled_children:
+            # Read from the beginning: the old bookmark goes, so a sorted stream's first records
+            # (older than it) are no sort error. It ends at the newest record read, as ever.
+            self.get_context_state(context).pop("replication_key_value", None)
+            if self.config.get("start_date_events_only") and self.name != "events":
+                return None
+            start = self.config.get("start_date")
+            if not start:
+                return None
+            parsed = datetime.fromisoformat(str(start).replace("Z", "+00:00"))
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
         if (
             self.config.get("start_date_events_only")
             and self.name != "events"
