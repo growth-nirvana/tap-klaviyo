@@ -1,0 +1,142 @@
+{
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": [
+                "string"
+            ],
+            "description": "The Klaviyo account id"
+        },
+        "type": {
+            "type": [
+                "string",
+                "null"
+            ]
+        },
+        "attributes": {
+            "type": [
+                "object",
+                "null"
+            ],
+            "properties": {
+                "test_account": {
+                    "type": [
+                        "boolean",
+                        "null"
+                    ],
+                    "description": "Whether the account is a test account"
+                },
+                "contact_information": {
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "properties": {
+                        "default_sender_name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "default_sender_email": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "website_url": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "organization_name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "street_address": {
+                            "type": [
+                                "object",
+                                "null"
+                            ],
+                            "properties": {
+                                "address1": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "address2": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "city": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "region": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "country": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "zip": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                },
+                "industry": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "timezone": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "preferred_currency": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "public_api_key": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "description": "The account's public API key (site id), used by Klaviyo's onsite JavaScript"
+                },
+                "locale": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                }
+            }
+        }
+    },
+    "required": [
+        "id"
+    ]
+}

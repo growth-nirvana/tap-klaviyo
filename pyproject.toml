@@ -1,6 +1,6 @@
 [project]
 name = "tap-klaviyo"
-version = "0.1.4+aria.1"
+version = "0.1.4+aria.2"
 description = "`tap-klaviyo` is a Singer tap for Klaviyo, built with the Meltano Singer SDK."
 authors = [{ name = "Brooklyn Data" }]
 requires-python = ">=3.10"

@@ -1,0 +1,19 @@
+{
+    "type": "object",
+    "properties": {
+        "segment_id": {
+            "type": [
+                "string"
+            ]
+        },
+        "profile_id": {
+            "type": [
+                "string"
+            ]
+        }
+    },
+    "required": [
+        "segment_id",
+        "profile_id"
+    ]
+}

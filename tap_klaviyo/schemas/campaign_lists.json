@@ -1,0 +1,27 @@
+{
+    "type": "object",
+    "properties": {
+        "campaign_id": {
+            "type": [
+                "string"
+            ]
+        },
+        "list_id": {
+            "type": [
+                "string"
+            ],
+            "description": "A list or segment in the campaign's audiences"
+        },
+        "list_included_or_excluded": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "included: the campaign is sent to it; excluded: held back from it"
+        }
+    },
+    "required": [
+        "campaign_id",
+        "list_id"
+    ]
+}

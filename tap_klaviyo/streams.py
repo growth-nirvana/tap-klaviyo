@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from datetime import datetime, time, timedelta, timezone
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import parse_qsl
 from zoneinfo import ZoneInfo
@@ -33,6 +35,85 @@ ATTRIBUTION_RELATIONSHIPS = {
     "attributed_event_id": "attributed-event",  # the open/click the order is credited to
 }
 
+# Rows of a child stream read from its parent's records (no request of its own) are handed over
+# in batches of this many: one child sync (one SCHEMA message, one log line) per batch.
+DERIVED_BATCH = 1000
+
+
+def relationship_id(row: Mapping[str, Any], name: str) -> str | None:
+    """The id a JSON:API to-one relationship points at (``relationships.<name>.data.id``)."""
+    rels = row.get("relationships")
+    if not isinstance(rels, dict):
+        return None
+    data = (rels.get(name) or {}).get("data") if isinstance(rels.get(name), dict) else None
+    if isinstance(data, dict) and data.get("id") is not None:
+        return str(data["id"])
+    return None
+
+
+def relationship_ids(row: Mapping[str, Any], name: str) -> list[str]:
+    """The ids a JSON:API to-many relationship lists (``relationships.<name>.data[].id``)."""
+    rels = row.get("relationships")
+    rel = rels.get(name) if isinstance(rels, dict) else None
+    data = rel.get("data") if isinstance(rel, dict) else None
+    if not isinstance(data, list):
+        return []
+    return [str(item["id"]) for item in data if isinstance(item, dict) and item.get("id")]
+
+
+def json_text(value: Any) -> str | None:  # noqa: ANN401
+    """A nested value as JSON text (the loader keeps it as is; the warehouse reads it as JSON).
+
+    Keys stay as Klaviyo sends them ($flow, $value): a nested object would have them renamed.
+    """
+    if value is None:
+        return None
+    return json.dumps(value, default=_json_default, sort_keys=True, ensure_ascii=False)
+
+
+def _json_default(value: Any) -> Any:  # noqa: ANN401
+    # The SDK reads numbers as Decimal: written back as numbers, not text.
+    if isinstance(value, Decimal):
+        return int(value) if value == value.to_integral_value() else float(value)
+    return str(value)
+
+
+def _text(value: Any) -> str | None:  # noqa: ANN401
+    if value is None or value == "":
+        return None
+    return str(value)
+
+
+class UnpartitionedChildStream(KlaviyoStream):
+    """A child stream whose state isn't split by its parent's context.
+
+    One state, no bookmarks per campaign, flow or form: these children are read whole for each
+    parent.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        """Initialize, with state not partitioned by context."""
+        super().__init__(*args, **kwargs)
+        self.state_partitioning_keys = []
+
+
+class DerivedChildStream(UnpartitionedChildStream):
+    """A child stream whose rows come from its parent's records (no request of its own).
+
+    The parent hands rows over in batches (``hand_over``), then syncs its children with a small
+    context (``{"batch": n}``): the rows never go into a context, which the SDK logs with every
+    metric.
+    """
+
+    _handed: list[dict[str, Any]] | None = None
+
+    def hand_over(self, rows: list[dict[str, Any]]) -> None:
+        self._handed = rows
+
+    def get_records(self, context: Context | None) -> Iterable[dict[str, Any]]:  # noqa: ARG002
+        rows, self._handed = self._handed or [], None
+        yield from rows
+
 
 def _get_report_config_list_value(config: Mapping[str, Any], key: str) -> list[dict[str, Any]]:
     value = config.get(key, [])
@@ -61,7 +142,22 @@ class EventsStream(KlaviyoStream):
         row: Record,
         context: Context | None = None,
     ) -> Record | None:
-        row["datetime"] = row["attributes"]["datetime"]
+        attributes = row.get("attributes") or {}
+        row["datetime"] = attributes["datetime"]
+        row["metric_id"] = relationship_id(row, "metric")
+        row["profile_id"] = relationship_id(row, "profile")
+        # Event properties as JSON text in their own column (Klaviyo's keys, $flow and all).
+        properties = attributes.pop("event_properties", None)
+        row["event_properties"] = json_text(properties)
+        properties = properties if isinstance(properties, dict) else {}
+        # The message the event is about (Fivetran's semantics): a flow's message carries $flow
+        # and $message (the flow message); a campaign's carries $message (the campaign).
+        flow = _text(properties.get("$flow"))
+        message = _text(properties.get("$message"))
+        row["flow_id"] = flow
+        row["flow_message_id"] = message if flow else None
+        row["campaign_id"] = None if flow else message
+        row["variation_id"] = _text(properties.get("$variation"))
         return row
 
     @override
@@ -73,7 +169,8 @@ class EventsStream(KlaviyoStream):
         params = super().get_url_params(context, next_page_token)
         # The next-page link already carries the query, so only set this on page 1.
         if not next_page_token:
-            params["include"] = "attributions"
+            params["include"] = "attributions,metric"
+            params["fields[metric]"] = "name"
         return params
 
     @override
@@ -81,15 +178,23 @@ class EventsStream(KlaviyoStream):
         """Copy each event's attribution (from `included`) onto the event record."""
         # An attribution has the same id as its event; its relationships name the
         # campaign, or the flow and flow message, the order is attributed to.
+        included = response.json().get("included", [])
         attributions = {
             (a.get("relationships", {}).get("event", {}).get("data") or {}).get("id"): a
-            for a in response.json().get("included", [])
+            for a in included
             if a.get("type") == "attribution"
+        }
+        # The metric's name (the event's type, e.g. "Opened Email"), from `included`.
+        metric_names = {
+            m.get("id"): (m.get("attributes") or {}).get("name")
+            for m in included
+            if m.get("type") == "metric"
         }
         for row in super().parse_response(response):
             rels = attributions.get(row["id"], {}).get("relationships", {})
             for field, rel in ATTRIBUTION_RELATIONSHIPS.items():
                 row[field] = (rels.get(rel, {}).get("data") or {}).get("id")
+            row["metric_name"] = metric_names.get(relationship_id(row, "metric"))
             yield row
 
     @override
@@ -147,6 +252,15 @@ class CampaignsStream(KlaviyoStream):
         return row
 
     @override
+    def get_child_context(self, record: Record, context: Context | None) -> Context | None:
+        # A fresh context: not the channel partition's filter.
+        audiences = (record.get("attributes") or {}).get("audiences")
+        return {
+            "campaign_id": record["id"],
+            "audiences": audiences if isinstance(audiences, dict) else {},
+        }
+
+    @override
     @property
     def is_sorted(self) -> bool:
         # https://github.com/MeltanoLabs/tap-klaviyo/issues/156#issuecomment-4099218378
@@ -172,8 +286,14 @@ class ProfilesStream(KlaviyoStream):
         # Without this, attributes.subscriptions (email/sms consent) comes back null.
         # The next-page link already carries it, so only set it on page 1.
         if not next_page_token:
-            params["additional-fields[profile]"] = "subscriptions"
+            params["additional-fields[profile]"] = "subscriptions,predictive_analytics"
         return params
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        """Initialize, with no global exclusions held yet."""
+        super().__init__(*args, **kwargs)
+        self._exclusions: list[dict[str, Any]] = []
+        self._exclusion_batches = 0
 
     @override
     def post_process(
@@ -182,7 +302,37 @@ class ProfilesStream(KlaviyoStream):
         context: Context | None = None,
     ) -> Record | None:
         row["updated"] = row["attributes"]["updated"]
+        if any(child.selected for child in self.child_streams):
+            self._exclusions.extend(global_exclusions(row))
         return row
+
+    def _take_exclusions(self) -> list[dict[str, Any]]:
+        rows, self._exclusions = self._exclusions, []
+        return rows
+
+    def _hand_over_exclusions(self) -> int:
+        rows = self._take_exclusions()
+        for child in self.child_streams:
+            if isinstance(child, DerivedChildStream):
+                child.hand_over(rows)
+        self._exclusion_batches += 1
+        return self._exclusion_batches
+
+    @override
+    def generate_child_contexts(
+        self, record: Record, context: Context | None
+    ) -> Iterable[Context | None]:
+        # Global exclusions are read from the profiles themselves, handed over in batches.
+        if len(self._exclusions) >= DERIVED_BATCH:
+            yield {"batch": self._hand_over_exclusions()}
+
+    @override
+    def get_records(self, context: Context | None) -> Iterable[dict[str, Any]]:
+        self._exclusions = []
+        self._exclusion_batches = 0
+        yield from super().get_records(context)
+        if self._exclusions:
+            self._sync_children({"batch": self._hand_over_exclusions()})
 
     @override
     @property
@@ -272,6 +422,10 @@ class FlowsStream(KlaviyoStream):
     is_sorted = True
 
     @override
+    def get_child_context(self, record: Record, context: Context | None) -> Context | None:
+        return {"flow_id": record["id"]}
+
+    @override
     def post_process(
         self,
         row: Record,
@@ -282,12 +436,17 @@ class FlowsStream(KlaviyoStream):
 
 
 class SegmentsStream(KlaviyoStream):
-    """Define segments stream."""
+    """Define segments stream.
+
+    Read whole every run (no replication key), like lists: a segment's ``updated`` doesn't change
+    when profiles join or leave it, and its members (segment_profiles, a child stream) are read
+    for each segment this stream returns.
+    """
 
     name = "segments"
     path = "/segments"
     primary_keys = ["id"]
-    replication_key = "updated"
+    replication_key = None
 
     @override
     def post_process(
@@ -299,9 +458,8 @@ class SegmentsStream(KlaviyoStream):
         return row
 
     @override
-    @property
-    def is_sorted(self) -> bool:
-        return True
+    def get_child_context(self, record: Record, context: Context | None) -> Context | None:
+        return {"segment_id": record["id"]}
 
 
 class TemplatesStream(KlaviyoStream):
@@ -324,6 +482,364 @@ class TemplatesStream(KlaviyoStream):
     @property
     def is_sorted(self) -> bool:
         return True
+
+
+# --- Fivetran parity: accounts, campaign lists and messages, flow actions and messages, forms
+# and their versions, tags and tag groups, segment members, global exclusions -----------------
+
+
+def global_exclusions(profile: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """A profile's global email suppressions (Klaviyo's global exclusions), one row each."""
+    marketing = (
+        ((profile.get("attributes") or {}).get("subscriptions") or {}).get("email") or {}
+    ).get("marketing") or {}
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, Any]] = set()
+    # `suppression` in current revisions; `suppressions` in older ones.
+    for item in (marketing.get("suppression") or []) + (marketing.get("suppressions") or []):
+        if not isinstance(item, dict) or not item.get("reason"):
+            continue
+        key = (item.get("reason"), item.get("timestamp"))
+        if key in seen:
+            continue
+        seen.add(key)
+        rows.append(
+            {
+                "profile_id": profile["id"],
+                "reason": item.get("reason"),
+                "timestamp": item.get("timestamp"),
+            }
+        )
+    return rows
+
+
+class AccountsStream(KlaviyoStream):
+    """The key's Klaviyo account (one row): contact information, timezone, currency."""
+
+    name = "accounts"
+    path = "/accounts"
+    primary_keys = ["id"]
+    replication_key = None
+
+
+class CampaignListsStream(DerivedChildStream):
+    """Each list or segment a campaign is sent to (included) or held back from (excluded).
+
+    Read from the campaign's own ``audiences`` (no request of its own).
+    """
+
+    name = "campaign_lists"
+    primary_keys = ["campaign_id", "list_id"]
+    replication_key = None
+    parent_stream_type = CampaignsStream
+
+    @override
+    def get_records(self, context: Context | None) -> Iterable[dict[str, Any]]:
+        context = context or {}
+        audiences = context.get("audiences") or {}
+        for kind in ("included", "excluded"):
+            for list_id in audiences.get(kind) or []:
+                yield {
+                    "campaign_id": context.get("campaign_id"),
+                    "list_id": str(list_id),
+                    "list_included_or_excluded": kind,
+                }
+
+
+def _message_content_value(definition: Mapping[str, Any], key: str) -> Any:  # noqa: ANN401
+    content = definition.get("content")
+    return content.get(key) if isinstance(content, dict) else None
+
+
+def _message_content(definition: Mapping[str, Any]) -> dict[str, Any]:
+    content = definition.get("content")
+    content = content if isinstance(content, dict) else {}
+    return {
+        "content_subject": content.get("subject"),
+        "content_preview_text": content.get("preview_text"),
+        "content_from_email": content.get("from_email"),
+        "content_from_label": content.get("from_label"),
+        "content_reply_to_email": content.get("reply_to_email"),
+        "content_cc_email": content.get("cc_email"),
+        "content_bcc_email": content.get("bcc_email"),
+        "content_title": content.get("title"),
+        "content_body": content.get("body"),
+    }
+
+
+class CampaignMessagesStream(UnpartitionedChildStream):
+    """A campaign's messages (one per channel): subject, sender, template.
+
+    Read for every campaign the campaigns stream returns (its bookmark: the campaigns changed).
+    """
+
+    name = "campaign_messages"
+    path = "/campaigns/{campaign_id}/campaign-messages"
+    primary_keys = ["id"]
+    replication_key = None
+    parent_stream_type = CampaignsStream
+
+    @override
+    def get_url_params(
+        self,
+        context: Context | None,
+        next_page_token: ParseResult | None,
+    ) -> dict[str, Any]:
+        params = super().get_url_params(context, next_page_token)
+        if not next_page_token:
+            # The template's id: included (its name only, not its HTML) so it is always there.
+            params["include"] = "template"
+            params["fields[template]"] = "name"
+        return params
+
+    @override
+    def post_process(self, row: Record, context: Context | None = None) -> Record | None:
+        attributes = row.pop("attributes", None) or {}
+        definition = attributes.get("definition")
+        definition = definition if isinstance(definition, dict) else {}
+        out: dict[str, Any] = {
+            "id": row["id"],
+            "type": row.get("type"),
+            "campaign_id": relationship_id(row, "campaign") or (context or {}).get("campaign_id"),
+            "template_id": relationship_id(row, "template"),
+            "image_id": relationship_id(row, "image"),
+            "channel": definition.get("channel"),
+            "label": definition.get("label"),
+            **_message_content(definition),
+            "media_url": _message_content_value(definition, "media_url"),
+            "definition": json_text(definition or None),
+            "send_times": json_text(attributes.get("send_times")),
+            "created_at": attributes.get("created_at"),
+            "updated_at": attributes.get("updated_at"),
+        }
+        return out
+
+
+# Flow actions that send a message (their flow messages are read); the rest (delays, splits)
+# have none.
+MESSAGE_ACTION_PREFIX = "send-"
+
+
+class FlowActionsStream(UnpartitionedChildStream):
+    """A flow's actions: sends, delays and splits, each with its definition.
+
+    Read for every flow the flows stream returns (its bookmark: the flows changed).
+    """
+
+    name = "flow_actions"
+    path = "/flows/{flow_id}/flow-actions"
+    primary_keys = ["id"]
+    replication_key = None
+    parent_stream_type = FlowsStream
+    max_page_size = 50
+
+    @override
+    def post_process(self, row: Record, context: Context | None = None) -> Record | None:
+        attributes = row.get("attributes") or {}
+        definition = attributes.get("definition")
+        definition = definition if isinstance(definition, dict) else {}
+        data = definition.get("data")
+        data = data if isinstance(data, dict) else {}
+        return {
+            "id": row["id"],
+            "type": row.get("type"),
+            "flow_id": relationship_id(row, "flow") or (context or {}).get("flow_id"),
+            "action_type": definition.get("type") or attributes.get("action_type"),
+            "status": data.get("status") or attributes.get("status"),
+            "flow_message_ids": relationship_ids(row, "flow-messages"),
+            "definition": json_text(definition or None),
+            "created": attributes.get("created"),
+            "updated": attributes.get("updated"),
+        }
+
+    @override
+    def generate_child_contexts(
+        self, record: Record, context: Context | None
+    ) -> Iterable[Context | None]:
+        # Only actions that send a message have flow messages: no request for a delay or split.
+        if record.get("flow_message_ids") or str(record.get("action_type") or "").startswith(
+            MESSAGE_ACTION_PREFIX
+        ):
+            yield {"flow_id": record.get("flow_id"), "flow_action_id": record["id"]}
+
+
+class FlowMessagesStream(UnpartitionedChildStream):
+    """The message a flow's send action sends: channel, subject, sender, template."""
+
+    name = "flow_messages"
+    path = "/flow-actions/{flow_action_id}/flow-messages"
+    primary_keys = ["id"]
+    replication_key = None
+    parent_stream_type = FlowActionsStream
+    max_page_size = 50
+
+    @override
+    def post_process(self, row: Record, context: Context | None = None) -> Record | None:
+        attributes = row.get("attributes") or {}
+        definition = attributes.get("definition")
+        definition = definition if isinstance(definition, dict) else {}
+        context = context or {}
+        return {
+            "id": row["id"],
+            "type": row.get("type"),
+            "flow_id": context.get("flow_id"),
+            "flow_action_id": relationship_id(row, "flow-action") or context.get("flow_action_id"),
+            "template_id": relationship_id(row, "template") or _text(definition.get("template_id")),
+            "name": definition.get("name") or attributes.get("name"),
+            "channel": attributes.get("channel"),
+            "content_subject": definition.get("subject_line"),
+            "content_preview_text": definition.get("preview_text"),
+            "content_from_email": definition.get("from_email"),
+            "content_from_label": definition.get("from_label"),
+            "content_reply_to_email": definition.get("reply_to_email"),
+            "content_cc_email": definition.get("cc_email"),
+            "content_bcc_email": definition.get("bcc_email"),
+            "content_title": definition.get("title"),
+            "content_body": definition.get("body")
+            if isinstance(definition.get("body"), str)
+            else None,
+            "definition": json_text(definition or None),
+            "created": attributes.get("created"),
+            "updated": attributes.get("updated"),
+        }
+
+
+class FormsStream(KlaviyoStream):
+    """Sign-up forms, read from their bookmark (updated_at)."""
+
+    name = "forms"
+    path = "/forms"
+    primary_keys = ["id"]
+    replication_key = "updated_at"
+    is_sorted = True
+    max_page_size = 100
+
+    @override
+    def post_process(self, row: Record, context: Context | None = None) -> Record | None:
+        attributes = row.get("attributes") or {}
+        return {
+            "id": row["id"],
+            "type": row.get("type"),
+            "name": attributes.get("name"),
+            "status": attributes.get("status"),
+            "ab_test": attributes.get("ab_test"),
+            "created_at": attributes.get("created_at"),
+            "updated_at": attributes.get("updated_at"),
+        }
+
+    @override
+    def get_child_context(self, record: Record, context: Context | None) -> Context | None:
+        return {"form_id": record["id"]}
+
+
+class FormVersionsStream(UnpartitionedChildStream):
+    """A form's versions (A/B variations, draft and live), read for every form changed."""
+
+    name = "form_versions"
+    path = "/forms/{form_id}/form-versions"
+    primary_keys = ["id"]
+    replication_key = None
+    parent_stream_type = FormsStream
+    max_page_size = 100
+
+    @override
+    def post_process(self, row: Record, context: Context | None = None) -> Record | None:
+        attributes = row.get("attributes") or {}
+        ab_test = attributes.get("ab_test")
+        ab_test = ab_test if isinstance(ab_test, dict) else {}
+        return {
+            "id": row["id"],
+            "type": row.get("type"),
+            "form_id": relationship_id(row, "form") or (context or {}).get("form_id"),
+            "form_type": attributes.get("form_type"),
+            "variation_name": attributes.get("variation_name"),
+            "ab_test_variation_name": ab_test.get("variation_name"),
+            "status": attributes.get("status"),
+            "created_at": attributes.get("created_at"),
+            "updated_at": attributes.get("updated_at"),
+        }
+
+
+class TagGroupsStream(KlaviyoStream):
+    """Tag groups (read whole: Klaviyo has no change filter for them)."""
+
+    name = "tag_groups"
+    path = "/tag-groups"
+    primary_keys = ["id"]
+    replication_key = None
+    max_page_size = 25
+
+    @override
+    def post_process(self, row: Record, context: Context | None = None) -> Record | None:
+        attributes = row.get("attributes") or {}
+        return {
+            "id": row["id"],
+            "type": row.get("type"),
+            "name": attributes.get("name"),
+            "exclusive": attributes.get("exclusive"),
+            "default": attributes.get("default"),
+        }
+
+
+class TagsStream(KlaviyoStream):
+    """Tags and their group (read whole: Klaviyo has no change filter for them)."""
+
+    name = "tags"
+    path = "/tags"
+    primary_keys = ["id"]
+    replication_key = None
+    max_page_size = 50
+
+    @override
+    def get_url_params(
+        self,
+        context: Context | None,
+        next_page_token: ParseResult | None,
+    ) -> dict[str, Any]:
+        params = super().get_url_params(context, next_page_token)
+        if not next_page_token:
+            params["include"] = "tag-group"  # so the group's id is always there
+        return params
+
+    @override
+    def post_process(self, row: Record, context: Context | None = None) -> Record | None:
+        attributes = row.get("attributes") or {}
+        return {
+            "id": row["id"],
+            "type": row.get("type"),
+            "name": attributes.get("name"),
+            "tag_group_id": relationship_id(row, "tag-group"),
+        }
+
+
+class SegmentProfilesStream(KlaviyoStream):
+    """A segment's members: every segment, every run.
+
+    Membership changes don't move a segment's ``updated``.
+    """
+
+    name = "segment_profiles"
+    path = "/segments/{segment_id}/relationships/profiles"
+    primary_keys = ["segment_id", "profile_id"]
+    replication_key = None
+    parent_stream_type = SegmentsStream
+    max_page_size = 100
+
+    @override
+    def post_process(self, row: Record, context: Context | None = None) -> Record | None:
+        return {"segment_id": (context or {}).get("segment_id"), "profile_id": row.get("id")}
+
+
+class GlobalExclusionsStream(DerivedChildStream):
+    """Profiles Klaviyo won't email (hard bounce, spam complaint, unsubscribe, ...).
+
+    One row per suppression, read from the profiles stream's records (no request of its own).
+    """
+
+    name = "global_exclusions"
+    primary_keys = ["profile_id", "reason"]
+    replication_key = None
+    parent_stream_type = ProfilesStream
 
 
 class SegmentSeriesReportStream(KlaviyoStream):

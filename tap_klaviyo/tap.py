@@ -143,6 +143,17 @@ class TapKlaviyo(Tap):
             streams.FlowsStream(self),
             streams.SegmentsStream(self),
             streams.TemplatesStream(self),
+            streams.AccountsStream(self),
+            streams.CampaignListsStream(self),
+            streams.CampaignMessagesStream(self),
+            streams.FlowActionsStream(self),
+            streams.FlowMessagesStream(self),
+            streams.FormsStream(self),
+            streams.FormVersionsStream(self),
+            streams.TagGroupsStream(self),
+            streams.TagsStream(self),
+            streams.SegmentProfilesStream(self),
+            streams.GlobalExclusionsStream(self),
         ]
         discovered_streams.extend(streams.SegmentSeriesReportStream.from_config(self))
         discovered_streams.extend(streams.CampaignValuesReportStream.from_config(self))
