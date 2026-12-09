@@ -1,0 +1,60 @@
+{
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": [
+                "string"
+            ]
+        },
+        "type": {
+            "type": [
+                "string",
+                "null"
+            ]
+        },
+        "flow_id": {
+            "type": [
+                "string",
+                "null"
+            ]
+        },
+        "action_type": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "send-email, send-sms, time-delay, conditional-split, ..."
+        },
+        "status": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "A send action's status: draft, manual, live or disabled"
+        },
+        "definition": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "The action's definition as Klaviyo returns it (message settings, delay, split conditions) (JSON text)"
+        },
+        "created": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "format": "date-time"
+        },
+        "updated": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "format": "date-time"
+        }
+    },
+    "required": [
+        "id"
+    ]
+}

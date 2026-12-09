@@ -1,0 +1,65 @@
+{
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": [
+                "string"
+            ]
+        },
+        "type": {
+            "type": [
+                "string",
+                "null"
+            ]
+        },
+        "form_id": {
+            "type": [
+                "string",
+                "null"
+            ]
+        },
+        "form_type": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "popup, embed, full_page, flyout or banner"
+        },
+        "variation_name": {
+            "type": [
+                "string",
+                "null"
+            ]
+        },
+        "ab_test_variation_name": {
+            "type": [
+                "string",
+                "null"
+            ]
+        },
+        "status": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "draft or live"
+        },
+        "created_at": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "format": "date-time"
+        },
+        "updated_at": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "format": "date-time"
+        }
+    },
+    "required": [
+        "id"
+    ]
+}

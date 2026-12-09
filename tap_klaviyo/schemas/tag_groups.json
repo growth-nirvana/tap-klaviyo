@@ -1,0 +1,37 @@
+{
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": [
+                "string"
+            ]
+        },
+        "type": {
+            "type": [
+                "string",
+                "null"
+            ]
+        },
+        "name": {
+            "type": [
+                "string",
+                "null"
+            ]
+        },
+        "exclusive": {
+            "type": [
+                "boolean",
+                "null"
+            ]
+        },
+        "default": {
+            "type": [
+                "boolean",
+                "null"
+            ]
+        }
+    },
+    "required": [
+        "id"
+    ]
+}

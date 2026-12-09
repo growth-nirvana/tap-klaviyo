@@ -1,0 +1,142 @@
+{
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": [
+                "string"
+            ]
+        },
+        "type": {
+            "type": [
+                "string",
+                "null"
+            ]
+        },
+        "campaign_id": {
+            "type": [
+                "string",
+                "null"
+            ]
+        },
+        "template_id": {
+            "type": [
+                "string",
+                "null"
+            ]
+        },
+        "image_id": {
+            "type": [
+                "string",
+                "null"
+            ]
+        },
+        "channel": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "email, sms or mobile_push"
+        },
+        "label": {
+            "type": [
+                "string",
+                "null"
+            ]
+        },
+        "content_subject": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Email subject"
+        },
+        "content_preview_text": {
+            "type": [
+                "string",
+                "null"
+            ]
+        },
+        "content_from_email": {
+            "type": [
+                "string",
+                "null"
+            ]
+        },
+        "content_from_label": {
+            "type": [
+                "string",
+                "null"
+            ]
+        },
+        "content_reply_to_email": {
+            "type": [
+                "string",
+                "null"
+            ]
+        },
+        "content_cc_email": {
+            "type": [
+                "string",
+                "null"
+            ]
+        },
+        "content_bcc_email": {
+            "type": [
+                "string",
+                "null"
+            ]
+        },
+        "content_title": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Push notification title"
+        },
+        "content_body": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "SMS or push body"
+        },
+        "media_url": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "SMS media"
+        },
+        "definition": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "The message's definition as Klaviyo returns it (JSON text)"
+        },
+        "send_times": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "When the message sends ([{datetime, is_local}]) (JSON text)"
+        },
+        "created_at": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "format": "date-time"
+        },
+        "updated_at": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "format": "date-time"
+        }
+    },
+    "required": [
+        "id"
+    ]
+}

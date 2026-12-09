@@ -446,6 +446,22 @@
                         "null",
                         "string"
                     ]
+                },
+                "predictive_analytics": {
+                    "description": "Klaviyo's predictive analytics (null until the account qualifies for them)",
+                    "type": ["object", "null"],
+                    "properties": {
+                        "historic_clv": {"type": ["number", "null"]},
+                        "predicted_clv": {"type": ["number", "null"]},
+                        "total_clv": {"type": ["number", "null"]},
+                        "historic_number_of_orders": {"type": ["number", "null"]},
+                        "predicted_number_of_orders": {"type": ["number", "null"]},
+                        "average_days_between_orders": {"type": ["number", "null"]},
+                        "average_order_value": {"type": ["number", "null"]},
+                        "churn_probability": {"type": ["number", "null"]},
+                        "expected_date_of_next_order": {"type": ["string", "null"], "format": "date-time"},
+                        "ranked_channel_affinity": {"type": ["array", "null"], "items": {"type": ["string"]}}
+                    }
                 }
             },
             "type": [

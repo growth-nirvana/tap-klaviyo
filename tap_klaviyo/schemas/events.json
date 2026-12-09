@@ -44,13 +44,6 @@
                         "null"
                     ]
                 },
-                "event_properties": {
-                    "description": "Event properties, can include attribution data, identifiers and extra properties",
-                    "type": [
-                        "null",
-                        "object"
-                    ]
-                },
                 "datetime": {
                     "description": "Event timestamp in ISO 8601 format (YYYY-MM-DDTHH:MM:SS.mmmmmm)",
                     "format": "date-time",
@@ -106,6 +99,62 @@
                 "string",
                 "null"
             ]
+        },
+        "metric_id": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "The event's metric"
+        },
+        "metric_name": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "The metric's name, e.g. Opened Email"
+        },
+        "profile_id": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "The profile the event belongs to"
+        },
+        "campaign_id": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "The campaign the event is about ($message on a campaign's events)"
+        },
+        "flow_id": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "The flow the event is about ($flow)"
+        },
+        "flow_message_id": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "The flow message the event is about ($message on a flow's events)"
+        },
+        "variation_id": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "The A/B variation the event is about ($variation)"
+        },
+        "event_properties": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Event properties, Klaviyo's keys as sent ($value, $flow, ...) (JSON text)"
         }
     }
 }

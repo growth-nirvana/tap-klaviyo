@@ -1,0 +1,28 @@
+{
+    "type": "object",
+    "properties": {
+        "profile_id": {
+            "type": [
+                "string"
+            ]
+        },
+        "reason": {
+            "type": [
+                "string"
+            ],
+            "description": "HARD_BOUNCE, INVALID_EMAIL, SPAM_COMPLAINT, UNSUBSCRIBE or USER_SUPPRESSED"
+        },
+        "timestamp": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "format": "date-time",
+            "description": "When the profile was suppressed"
+        }
+    },
+    "required": [
+        "profile_id",
+        "reason"
+    ]
+}
